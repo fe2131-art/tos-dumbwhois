@@ -1,0 +1,267 @@
+version: "3.8"
+
+services:
+  __APP_ID__:
+    # DumbWhois, a WHOIS / IP
+    # geolocation / ASN lookup web
+    # UI, packaged unmodified from
+    # the upstream author's
+    # dumbwareio/dumbwhois:build-27
+    # Docker Hub image, pinned to
+    # that build tag for linux/amd64
+    # and linux/arm64 (verified from
+    # the Docker Hub API), not
+    # latest. Upstream publishes no
+    # semver release or git tag:
+    # package.json says 1.0.0 and
+    # the image tag is the CI build
+    # number, so this package shows
+    # version 1.0.27 (1.0 plus build
+    # 27) and updates follow the
+    # build number the same way.
+    # GPL-3.0 licensed (upstream
+    # LICENSE bundled verbatim as
+    # upstream-LICENSE.txt);
+    # DumbWhois is a project of
+    # DumbWare.io. One container, no
+    # external database, and no
+    # stored lookup history.
+    image: dumbwareio/dumbwhois:build-27
+    container_name: __APP_ID__
+    restart: unless-stopped
+    # The app data folder's
+    # data/config subfolder is
+    # mounted at /config and holds
+    # only the generated Basic Auth
+    # password file described below.
+    # DumbWhois itself stores no
+    # queries or results: lookups
+    # are answered live from the
+    # external services disclosed
+    # below, and only the browser
+    # keeps a dark-mode preference
+    # and a service-worker cache.
+    # Privacy: the generated
+    # password stays in the app data
+    # folder, and deleting that
+    # folder deletes it (a new
+    # password is generated on the
+    # next start).
+    volumes:
+      - /Volume1/DockerAppData/__APP_ID__/data/config:/config
+    # Web UI only: <NAS>:18612 (3000
+    # inside the container).
+    # Authentication, verified live:
+    # upstream DumbWhois has no
+    # authentication at all and
+    # allows any CORS origin, which
+    # would let anyone on the LAN,
+    # and any website a LAN browser
+    # visits, drive lookups through
+    # this NAS. This package
+    # therefore always enables HTTP
+    # Basic Auth in a small proxy
+    # (the entrypoint wrapper below)
+    # with user "dumbwhois" and no
+    # default or fixed password: a
+    # random password is generated
+    # on first start into
+    # data/config/basic-auth-password.txt
+    # (mode 600) in the app data
+    # folder, so read it there to
+    # log in and keep it secret.
+    # Unauthenticated and
+    # wrong-password requests are
+    # refused with 401 (verified
+    # live), and the proxy rejects
+    # control characters in the
+    # request path so a lookup
+    # cannot inject extra lines
+    # into the WHOIS protocol
+    # stream; only the exact /health
+    # status path is exempt so the
+    # healthcheck can probe it, and
+    # it reveals only status,
+    # timestamp and uptime. The DumbWhois app
+    # itself listens on loopback
+    # port 3001 only and is never
+    # published. The connection is
+    # unencrypted HTTP, so use it
+    # only on a trusted LAN and
+    # never expose port 18612 to
+    # the internet: anyone with the
+    # password can make this NAS
+    # send lookup queries to the
+    # external services below.
+    ports:
+      - "18612:3000"
+    # No secret is written in this
+    # file: the wrapper below
+    # generates the Basic Auth
+    # password into the app data
+    # folder. Third-party API
+    # disclosure: external lookup
+    # is the core function. A domain
+    # query is sent over the WHOIS
+    # protocol (outbound TCP port
+    # 43) to the authoritative
+    # WHOIS server for its TLD,
+    # following up to three
+    # referrals (whois.eu for .eu),
+    # and the domain is also
+    # resolved through this NAS's
+    # configured DNS resolver. An IP
+    # query is sent to ipapi.co,
+    # falling back to ip-api.com
+    # (plain HTTP, so that fallback
+    # query is unencrypted) and
+    # then ipwho.is. An ASN query is
+    # sent to RIPEstat
+    # (stat.ripe.net) and PeeringDB
+    # (www.peeringdb.com). Those
+    # services therefore see the
+    # domain, IP address or ASN you
+    # look up and this NAS's public
+    # IP address, and their free
+    # tiers are rate limited (for
+    # example ipapi.co and
+    # ip-api.com quotas), so
+    # lookups can fail or fall back
+    # when a quota is exhausted. Do
+    # not look up internal LAN
+    # hostnames or private
+    # addresses you do not want
+    # sent to those services or
+    # resolved by your DNS
+    # resolver. The web page also
+    # loads a Tailwind CSS
+    # stylesheet from the jsDelivr
+    # CDN (cdn.jsdelivr.net) in
+    # your browser. No analytics or
+    # telemetry is sent.
+    environment:
+      - TZ=${TZ:-Asia/Shanghai}
+      - NODE_ENV=production
+    # user: "1000:1000" is the
+    # image's own unprivileged node
+    # user; DumbWhois never runs as
+    # root in this package. Upstream
+    # writes its PWA manifest files
+    # into the root-owned
+    # /app/public/assets folder
+    # inside the image at startup,
+    # so the wrapper writes a small
+    # preload that tolerates exactly
+    # those optional PWA file
+    # writes failing and forces the
+    # app's port 3001 listener onto
+    # loopback (upstream listens on
+    # all interfaces); the lookup
+    # app itself needs no writable
+    # folder besides the password
+    # file in the app data folder.
+    # The wrapper only prepares the
+    # generated password, preload
+    # and Basic Auth proxy, starts
+    # the image's own server
+    # (node server.js) unmodified
+    # on loopback port 3001, and
+    # then runs the proxy on port
+    # 3000.
+    user: "1000:1000"
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        mkdir -p /config /tmp/dumbwhois
+        umask 077
+        if [ ! -s /config/basic-auth-password.txt ]; then
+          od -An -N24 -tx1 /dev/urandom | tr -d ' \n' > /config/basic-auth-password.txt
+          echo >> /config/basic-auth-password.txt
+        fi
+        chmod 600 /config/basic-auth-password.txt
+        cat > /tmp/dumbwhois/preload.js <<'EOF'
+        const net = require('net');
+        const origListen = net.Server.prototype.listen;
+        net.Server.prototype.listen = function (...args) {
+          if (String(args[0]) === '3001' && typeof args[1] !== 'string') {
+            args.splice(1, 0, '127.0.0.1');
+          }
+          return origListen.apply(this, args);
+        };
+        const fs = require('fs');
+        const origWrite = fs.writeFileSync;
+        fs.writeFileSync = function (p, ...rest) {
+          try { return origWrite.call(this, p, ...rest); }
+          catch (e) {
+            const s = String(p);
+            if (s.endsWith('asset-manifest.json') || s.endsWith('/manifest.json')) return;
+            throw e;
+          }
+        };
+        EOF
+        cat > /tmp/dumbwhois/proxy.js <<'EOF'
+        const http = require('http');
+        const fs = require('fs');
+        const crypto = require('crypto');
+        const pw = fs.readFileSync('/config/basic-auth-password.txt', 'utf8').trim();
+        const expected = Buffer.from('dumbwhois:' + pw);
+        function authorized(req) {
+          const h = req.headers.authorization || '';
+          if (!h.startsWith('Basic ')) return false;
+          let got;
+          try { got = Buffer.from(h.slice(6), 'base64'); } catch (e) { return false; }
+          return got.length === expected.length && crypto.timingSafeEqual(got, expected);
+        }
+        const server = http.createServer((req, res) => {
+          let decoded = req.url;
+          try { decoded = decodeURIComponent(req.url); } catch (e) { decoded = ''; }
+          if (!decoded || /[\u0000-\u0020\u007f]/.test(decoded)) {
+            res.writeHead(400, {'Content-Type': 'text/plain'});
+            res.end('Bad request');
+            return;
+          }
+          if (req.url !== '/health' && !authorized(req)) {
+            res.writeHead(401, {'WWW-Authenticate': 'Basic realm="DumbWhois"', 'Content-Type': 'text/plain'});
+            res.end('Authentication required');
+            return;
+          }
+          const headers = Object.assign({}, req.headers);
+          delete headers.authorization;
+          const up = http.request({host: '127.0.0.1', port: 3001, path: req.url, method: req.method, headers}, (u) => {
+            res.writeHead(u.statusCode, u.headers);
+            u.pipe(res);
+          });
+          up.on('error', () => {
+            if (!res.headersSent) res.writeHead(502, {'Content-Type': 'text/plain'});
+            res.end('Upstream unavailable');
+          });
+          req.pipe(up);
+        });
+        server.listen(3000, '0.0.0.0');
+        EOF
+        cd /app
+        PORT=3001 HOME=/tmp node -r /tmp/dumbwhois/preload.js server.js &
+        exec node /tmp/dumbwhois/proxy.js
+    # Healthcheck: the proxy must
+    # answer /health (forwarded to
+    # the app on loopback, so this
+    # also proves the app is up),
+    # probed with the image's own
+    # Node.js fetch (verified live:
+    # exit 0 against the running
+    # server, exit 1 against a wrong
+    # port). The server answers
+    # within a few seconds of start
+    # (verified live).
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+x-app-meta:
+  web:
+    port: 18612
+    protocol: http
